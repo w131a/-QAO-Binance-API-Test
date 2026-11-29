@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#101827">
+<title>Binance API 只读连接测试</title>
+<style>
+:root{color-scheme:dark}*{box-sizing:border-box}body{margin:0;background:#0b1220;color:#e8eef8;font:16px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;padding:24px 16px calc(30px + env(safe-area-inset-bottom))}.wrap{max-width:560px;margin:auto}.card{background:#121e30;border:1px solid #26364d;border-radius:16px;padding:20px;margin:14px 0}h1{font-size:23px;margin:4px 0 8px}p{color:#aebbd0;line-height:1.55}.tag{display:inline-block;background:#173b32;color:#8ce0bd;padding:5px 9px;border-radius:20px;font-size:12px}label{display:block;margin:16px 0 7px;color:#cbd6e6;font-size:14px}input{width:100%;padding:14px;border:1px solid #3a4b64;border-radius:10px;background:#0b1423;color:#fff;font-size:15px;outline:none}button{width:100%;border:0;border-radius:11px;padding:15px;font-size:16px;font-weight:650;margin-top:14px;background:#3985f6;color:white}button.secondary{background:#26364d;color:#e8eef8}.step{padding:12px 0;border-bottom:1px solid #26364d}.step:last-child{border:0}.status{font-weight:650}.muted{color:#91a2bb;font-size:13px}.ok{color:#83e0b7}.bad{color:#ff9d9d}.warn{color:#ffd27a}#details{white-space:pre-wrap;overflow-wrap:anywhere;color:#cbd6e6;font-size:13px;line-height:1.5}.notice{font-size:13px}.hidden{display:none}
+</style>
+</head>
+<body><main class="wrap">
+<div class="card">
+<span class="tag">只读测试 · 不会下单</span>
+<h1>Binance USDⓈ-M Futures API</h1>
+<p>测试当前网络能否访问币安合约接口，以及你的只读 API Key 能否读取账户信息。</p>
+<label for="key">API Key</label><input id="key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="粘贴 API Key">
+<label for="secret">API Secret</label><input id="secret" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="粘贴 API Secret">
+<button id="run">开始只读连接测试</button>
+<button id="clear" class="secondary">清空输入和结果</button>
+<p class="notice">安全说明：密钥仅在本页面打开期间保存在浏览器内存中；Secret 用于本地签名，不会发送给本网页服务器，也不会保存到浏览器存储。API Key 会随请求发送给币安。请勿截图或转发包含密钥的页面。</p>
+</div>
+<div class="card">
+<h2 style="font-size:18px;margin-top:0">测试结果</h2>
+<div class="step"><div>① 访问币安合约服务器时间</div><div id="time" class="status muted">尚未测试</div></div>
+<div class="step"><div>② 使用密钥签名并读取账户</div><div id="account" class="status muted">等待第一步完成</div></div>
+<div id="details" style="margin-top:12px"></div>
+</div>
+<div class="card notice">
+<strong>结果怎么看</strong>
+<p>如果出现“浏览器跨域/网络拦截”，可能是浏览器 CORS 限制，也可能是 VPN、DNS 或网络链路问题；单凭此结果不能断定 API Key 错误。HTTP 401/错误码通常表示签名、时间戳或密钥问题；HTTP 403/451 可能涉及权限或服务地区限制。</p>
+<p>本页面只做 GET 只读请求，不会创建、修改或取消订单。</p>
+</div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let activeController = null;
+function show(id, text, cls="muted"){const el=$(id);el.textContent=text;el.className="status "+cls;}
+function detail(text){$("details").textContent=text;}
+async function fetchTimeout(url, options={}) {
+  const controller = new AbortController();
+  activeController = controller;
+  const timer = setTimeout(()=>controller.abort(), 12000);
+  try { return await fetch(url,{...options,signal:controller.signal,cache:"no-store"}); }
+  finally { clearTimeout(timer); if(activeController===controller) activeController=null; }
+}
+async function hmacHex(secret, message) {
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey("raw",enc.encode(secret),{name:"HMAC",hash:"SHA-256"},false,["sign"]);
+  const sig = await crypto.subtle.sign("HMAC",key,enc.encode(message));
+  return Array.from(new Uint8Array(sig),b=>b.toString(16).padStart(2,"0")).join("");
+}
+$("run").addEventListener("click", async()=>{
+  const apiKey=$("key").value.trim(), apiSecret=$("secret").value.trim();
+  detail("");
+  if(!apiKey||!apiSecret){detail("请先填写 API Key 和 API Secret。");return;}
+  if(!window.crypto?.subtle){detail("当前浏览器不支持安全签名。请使用最新版 Safari，并通过 HTTPS 打开本页面。");return;}
+  $("run").disabled=true;$("run").textContent="正在测试…";
+  show("time","正在请求…","warn");show("account","等待第一步完成");
+  try {
+    const t0=Date.now();
+    const timeRes=await fetchTimeout("https://fapi.binance.com/fapi/v1/time");
+    if(!timeRes.ok) throw new Error("TIME_HTTP_"+timeRes.status);
+    const timeData=await timeRes.json();
+    const offset=timeData.serverTime-Date.now();
+    show("time","成功 · 币安服务器时间可访问（往返 "+(Date.now()-t0)+" ms）","ok");
+    const timestamp=Date.now()+offset;
+    const query="recvWindow=10000&timestamp="+timestamp;
+    const signature=await hmacHex(apiSecret,query);
+    const url="https://fapi.binance.com/fapi/v3/account?"+query+"&signature="+signature;
+    const accRes=await fetchTimeout(url,{method:"GET",headers:{"X-MBX-APIKEY":apiKey}});
+    const body=await accRes.text();
+    let data={};try{data=JSON.parse(body)}catch{}
+    if(!accRes.ok){
+      show("account","币安返回 HTTP "+accRes.status,"bad");
+      detail("账户读取未通过。币安返回："+(data.msg||body||"无详细信息")+"\n错误码："+(data.code??"未知"));
+    } else {
+      show("account","成功 · API Key 已通过账户读取验证","ok");
+      const positions=Array.isArray(data.positions)?data.positions.filter(p=>Number(p.positionAmt)!==0).length:0;
+      detail("只读账户请求成功。\n账户可交易标记："+String(data.canTrade??"接口未返回该字段")+"\n当前非零合约仓位数量："+positions+"\n未展示余额、密钥或完整账户资料。");
+    }
+  } catch(e) {
+    if(e.name==="AbortError"){
+      show("time","请求超时（12 秒）","bad");
+      show("account","未能完成账户读取");
+      detail("网络请求超过 12 秒。可能是 VPN/网络链路无法访问币安接口。");
+    } else if(String(e.message).startsWith("TIME_HTTP_")){
+      show("time","币安时间接口返回异常："+e.message.replace("TIME_HTTP_","HTTP "),"bad");
+      show("account","未执行");
+      detail("公共时间接口未通过。");
+    } else {
+      const msg=String(e.message||e);
+      if(e instanceof TypeError || /fetch/i.test(msg)){
+        show("time","浏览器未能读取币安响应","bad");
+        show("account","未完成（无法判断密钥是否有效）","warn");
+        detail("浏览器请求失败："+msg+"\n可能原因：浏览器 CORS 跨域限制、VPN/网络拦截、DNS 或 TLS 连接问题。此结果不能证明 API Key/Secret 错误。");
+      } else {
+        show("account","测试中断","bad");
+        detail("错误："+msg);
+      }
+    }
+  } finally {
+    $("run").disabled=false;$("run").textContent="开始只读连接测试";
+  }
+});
+$("clear").addEventListener("click",()=>{
+  if(activeController)activeController.abort();
+  $("key").value="";$("secret").value="";
+  show("time","尚未测试");show("account","等待第一步完成");detail("");
+});
+window.addEventListener("pagehide",()=>{$("key").value="";$("secret").value="";});
+</script>
+</body></html>
